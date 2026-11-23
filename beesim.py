@@ -245,7 +245,7 @@ def main():
 
     # No sub-command (or an explicit `tui`) -> launch the terminal UI.
     if args.command in (None, "tui"):
-        # TUI downloads always make the selected route visible in a confirmation.
+        # TUI downloads always let the user pick the route in a dialog.
         from beesim_web import DirectRSP, WebAPI
         run_tui(args.address, args.lang, debug=args.debug,
                 settings=dict(timeout=args.timeout, store_max_lc=args.store_max_lc,

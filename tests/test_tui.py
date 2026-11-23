@@ -290,6 +290,7 @@ class TUITests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNotNone(app.screen.query_one("#route-direct", Button))
                 self.assertIsNotNone(app.screen.query_one("#route-proxy", Button))
                 self.assertIsNotNone(app.screen.query_one("#route-cancel", Button))
+                self.assertTrue(app.screen.query_one("#route-direct", Button).has_focus)   # 默认焦点直连
                 download.assert_not_awaited()
                 await pilot.click("#route-proxy")
                 await pilot.pause()
@@ -323,6 +324,47 @@ class TUITests(unittest.IsolatedAsyncioTestCase):
     async def test_default_download_gateway_is_direct(self):
         from beesim_web import DirectRSP
         self.assertIsInstance(build_app()().gateway, DirectRSP)
+
+    async def test_download_route_direct_overrides_proxy_default(self):
+        from beesim_web import DirectRSP, WebAPI
+        app = build_app()(language="zh", gateway=WebAPI())
+        app.client = SimpleNamespace(disconnect=AsyncMock())
+        app.sim = SimpleNamespace(get_profiles=AsyncMock(return_value=[]))
+        app.euicc = SimpleNamespace(t=SimpleNamespace(closed=False))
+        async with app.run_test(size=(110, 40)) as pilot:
+            with patch("beesim_tui.download_profile", new=AsyncMock()) as download:
+                app.action_download()
+                await pilot.pause()
+                app.screen.query_one(Input).value = "LPA:1$rsp.example.com$test"
+                await pilot.click("#ok")
+                await pilot.pause()
+                await pilot.click("#ok")
+                await pilot.pause()
+                await pilot.click("#route-direct")     # 选直连覆盖代理默认
+                await pilot.pause()
+                await app.workers.wait_for_complete()
+                self.assertIsInstance(download.call_args.kwargs["gateway"], DirectRSP)
+
+    async def test_download_route_proxy_reuses_configured_gateway(self):
+        from beesim_web import WebAPI
+        proxy = WebAPI()
+        app = build_app()(language="zh", gateway=proxy)
+        app.client = SimpleNamespace(disconnect=AsyncMock())
+        app.sim = SimpleNamespace(get_profiles=AsyncMock(return_value=[]))
+        app.euicc = SimpleNamespace(t=SimpleNamespace(closed=False))
+        async with app.run_test(size=(110, 40)) as pilot:
+            with patch("beesim_tui.download_profile", new=AsyncMock()) as download:
+                app.action_download()
+                await pilot.pause()
+                app.screen.query_one(Input).value = "LPA:1$rsp.example.com$test"
+                await pilot.click("#ok")
+                await pilot.pause()
+                await pilot.click("#ok")
+                await pilot.pause()
+                await pilot.click("#route-proxy")      # 复用已配置的 WebAPI 实例
+                await pilot.pause()
+                await app.workers.wait_for_complete()
+                self.assertIs(download.call_args.kwargs["gateway"], proxy)
 
     async def test_download_route_cancel_aborts(self):
         app = build_app()(language="zh")
