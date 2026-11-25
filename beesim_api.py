@@ -56,7 +56,7 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Tuple
 
 from beesim_download import download_profile
 from beesim_protocol import (
@@ -144,9 +144,9 @@ class BeeSIMClient:
         self._euicc = euicc
         self._gateway = gateway
         self._closed = False
-        # 仅在一次断开进行期间非 None：并发调用方等待它并共享同一次断开的终态。
-        self._close_done: Optional[asyncio.Event] = None
-        self._close_error: Optional[BaseException] = None   # 上一次断开的失败/取消原因
+        # 仅在一次断开进行期间非 None：(完成事件, 本次尝试的结果)。并发调用方在入口处
+        # 取局部引用，因此终态属于"每一次尝试"而不是实例共享状态。
+        self._closing: Optional[Tuple[asyncio.Event, dict[str, Optional[BaseException]]]] = None
 
     @classmethod
     async def connect(cls, address: Optional[str] = None, **kwargs: Any) -> "BeeSIMClient":
@@ -185,8 +185,10 @@ class BeeSIMClient:
         """断开 BLE 连接。重复/并发调用安全（只断开一次）；断开后不可再复用本对象。
 
         先置 ``_closed`` 再断开，避免并发调用重复清理。断开进行期间到达的并发
-        调用方会**等待同一次断开并共享其终态**：成功则一起返回，失败或被取消则
-        收到同一个异常——不会出现「后来者已按成功返回，发起方却失败」的情况。
+        调用方会**等待它们所加入的那一次断开，并共享那一次尝试的终态**：成功则一起
+        返回，失败或被取消则收到同一个异常——不会出现「后来者已按成功返回，发起方
+        却失败」的情况。终态绑定在每次尝试上（入口处取局部引用），之后别的调用方
+        开启新的重试不会改写本调用方看到的结果。
         断开失败（含取消）会抛出异常并回退 ``_closed=False``，任何调用方可重试
         （避免物理连接残留却报告已关闭）。某个等待方自身被取消只影响它自己，
         不会中止正在进行的断开。
@@ -195,25 +197,29 @@ class BeeSIMClient:
         ``async with`` 仅在代码块**有业务异常**时抑制清理失败（不掩盖原异常）；
         正常退出时的清理失败会向调用方抛出。
         """
-        if self._close_done is not None:          # 已有一次断开在进行：共享其终态
-            await self._close_done.wait()         # Event.wait() 被取消只结束本次等待
-            if self._close_error is not None:
-                raise self._close_error
+        if self._closing is not None:
+            # 已有一次断开在进行：共享"这一次尝试"的终态。事件与结果在此取局部引用，
+            # 之后即使有调用方开启新的重试，也改写不了本调用方读到的结果。
+            done, joined = self._closing
+            await done.wait()         # Event.wait() 被取消只结束本次等待
+            if joined["error"] is not None:
+                raise joined["error"]
             return
         if self._closed:
             return
         self._closed = True
-        self._close_error = None
-        self._close_done = asyncio.Event()
+        done = asyncio.Event()
+        outcome: dict[str, Optional[BaseException]] = {"error": None}
+        self._closing = (done, outcome)
         try:
             await self._ble.disconnect()
         except BaseException as exc:
             self._closed = False   # 失败/取消都回退，允许重试
-            self._close_error = exc
+            outcome["error"] = exc
             raise
         finally:
-            self._close_done.set()   # 唤醒并发调用方（它们据 _close_error 得知终态）
-            self._close_done = None
+            done.set()              # 唤醒加入了本次尝试的调用方
+            self._closing = None
 
     async def __aenter__(self) -> "BeeSIMClient":
         self._ensure_open()

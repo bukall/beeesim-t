@@ -149,11 +149,55 @@ class PublicApiTests(unittest.IsolatedAsyncioTestCase):
         second.cancel()                             # 只取消等待方，不应中止断开
         with self.assertRaises(asyncio.CancelledError):
             await second
-        self.assertFalse(card._close_done.is_set())
+        self.assertIsNotNone(card._closing)        # 那次断开仍在进行
         release.set()
         await first
         card._ble.disconnect.assert_awaited_once()
         self.assertTrue(card.closed)
+
+    async def test_close_waiter_keeps_its_attempt_result_across_a_retry(self):
+        # 首次断开失败后、等待方被唤醒之前，另一个 task 已开启重试并开始新的尝试：
+        # 等待方仍须收到"它所加入的那一次"的异常，不能读到被新尝试重置的状态。
+        eager = getattr(asyncio, "eager_task_factory", None)
+        if eager is None:
+            self.skipTest("needs asyncio.eager_task_factory (Python 3.12+)")
+        loop = asyncio.get_running_loop()
+        loop.set_task_factory(eager)          # create_task 同步运行到第一个 await
+        started, release, release_retry = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        retries = []
+
+        async def gated_disconnect():
+            started.set()
+            await release.wait()
+            # 抢在 finally 的 done.set() 之前入队：重试先于等待方被唤醒开启新尝试
+            loop.call_soon(lambda: retries.append(asyncio.create_task(card.close())))
+            raise ConnectionError("drop")
+
+        async def gated_retry():
+            await release_retry.wait()
+            raise ConnectionError("drop again")
+
+        try:
+            card = make_client()
+            card._ble.disconnect = AsyncMock(side_effect=gated_disconnect)
+            first = asyncio.create_task(card.close())
+            await started.wait()
+            waiter = asyncio.create_task(card.close())   # 加入第一次尝试
+            await asyncio.sleep(0)
+            card._ble.disconnect.side_effect = gated_retry
+            release.set()
+            with self.assertRaises(ConnectionError):     # 不是被重试重置后的"成功"
+                await waiter
+            self.assertEqual(len(retries), 1)
+            release_retry.set()
+            with self.assertRaises(ConnectionError):
+                await retries[0]
+            with self.assertRaises(ConnectionError):
+                await first
+            self.assertEqual(card._ble.disconnect.await_count, 2)   # 两次尝试各断开一次
+            self.assertFalse(card.closed)
+        finally:
+            loop.set_task_factory(None)
 
     async def test_aexit_lets_cancellation_win_over_business_error(self):
         card = make_client()
