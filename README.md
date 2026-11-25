@@ -60,7 +60,8 @@ source .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install --only-binary=:all: -r requirements.txt   # bleak, textual (1.0–8.x), cryptography
 ```
 
-当前支持 Textual 1.0–8.x（`requirements.txt` 为 `textual>=1.0,<9`）。
+当前支持 Textual 1.0–8.x（`requirements.txt` 为 `textual>=1.0,<9`）；本机/CI 在
+8.x 验证，1.0 下界对私有结构变化有 `AttributeError` 回退保护。
 
 需要一台有蓝牙适配器、且系统已授权 BLE 的机器（macOS：系统设置 → 隐私与安全性
 里给终端蓝牙权限）。
@@ -109,6 +110,10 @@ python beesim.py --help                # 完整命令列表
 | `n` | 改名 | `c` | 断开 |
 | `o` | 下载 eSIM | `l` | 切换语言 |
 | `i` | 芯片信息 | `q` | 退出 |
+
+下载 eSIM（`o`）在输入激活码/确认码后弹出三选项路由对话框：**直连（本机网络）/
+BeeSIM 中转（官方代理）/ 取消**，默认焦点直连；每次下载单独选择（不持久化）。
+TUI 只复用 `DirectRSP`/`WebAPI` 实例，其它自定义网关需自行扩展 `RouteScreen`。
 
 ## Python API
 
@@ -313,7 +318,7 @@ APDU，`skip_pin` 开关写入后从未被读取。详见上面的安全警告�
 ## Tests
 
 ```bash
-python -m unittest discover -s tests -v      # 129 项，不需要蓝牙/硬件
+python -m unittest discover -s tests -v      # 132 项，不需要蓝牙/硬件
 ```
 
 覆盖 TLV 编解码、APDU 会话、传输分帧、ES10 解析、下载流程、对外 API、HTTP 合约

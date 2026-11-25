@@ -173,16 +173,21 @@ class BeeSIMClient:
         return str(self._sim.protocol)
 
     async def close(self) -> None:
-        """断开 BLE 连接。重复调用安全；断开后不可再复用本对象。
+        """断开 BLE 连接。重复/并发调用安全（只断开一次）；断开后不可再复用本对象。
 
-        断开失败会抛出异常且**不**标记为已关闭，调用方可重试清理（避免物理连接
-        残留却报告已关闭）。``async with`` 退出时的清理失败由 ``__aexit__`` 抑制，
-        以免掩盖代码块内的原始业务异常。
+        先置 ``_closed`` 再断开，避免并发调用重复清理；断开失败会抛出异常并回退
+        ``_closed=False``，调用方可重试（避免物理连接残留却报告已关闭）。
+        ``async with`` 仅在代码块**有业务异常**时抑制清理失败（不掩盖原异常）；
+        正常退出时的清理失败会向调用方抛出。
         """
         if self._closed:
             return
-        await self._ble.disconnect()
         self._closed = True
+        try:
+            await self._ble.disconnect()
+        except Exception:
+            self._closed = False   # 失败回退，允许重试
+            raise
 
     async def __aenter__(self) -> "BeeSIMClient":
         self._ensure_open()
@@ -192,7 +197,9 @@ class BeeSIMClient:
         try:
             await self.close()
         except Exception:
-            pass   # 清理失败不掩盖业务异常；对象保持未关闭以便调用方重试清理
+            if exc_type is None:   # 正常退出：清理失败应让调用方感知
+                raise
+            # 有业务异常：抑制清理失败，避免掩盖代码块内的原始异常
 
     # --- 只读查询 -----------------------------------------------------------
     async def eid(self) -> str:

@@ -76,7 +76,7 @@ TEXT = {
     "activation": ("输入 eSIM 激活码", "Enter eSIM activation code"),
     "confirmation_code": ("确认码（不需要时留空）", "Confirmation code (leave blank if not required)"),
     "download_route_question": ("选择 eSIM 下载路由", "Choose eSIM download route"),
-    "download_route_hint": ("直连：本机网络连接 SM-DP+；BeeSIM 中转：经官方代理。", "Direct: connect to the SM-DP+ from your own network; BeeSIM relay: via the official proxy."),
+    "download_route_hint": ("直连：本机网络连接 SM-DP+；BeeSIM 中转：经官方代理。每次下载单独选择。", "Direct: connect to the SM-DP+ from your own network; BeeSIM relay: via the official proxy. Chosen per download."),
     "route_direct": ("直连（本机网络）", "Direct (own network)"),
     "route_proxy": ("BeeSIM 中转（官方代理）", "BeeSIM relay (official proxy)"),
     "Scanning for BeeSIM…": ("正在扫描 BeeSIM…", "Scanning for BeeSIM…"),

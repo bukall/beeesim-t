@@ -489,6 +489,7 @@ def build_app():
                         await self._refresh_soft()
 
                     def choose(choice):
+                        # TUI 只复用 DirectRSP/WebAPI 实例；其它自定义网关需自行扩展 RouteScreen。
                         if choice == "direct":          # 直连：本机网络
                             gateway = self.gateway if isinstance(self.gateway, DirectRSP) else DirectRSP()
                         elif choice == "proxy":         # BeeSIM 中转：官方代理

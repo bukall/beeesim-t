@@ -5,6 +5,7 @@ They verify the contract other programs rely on, not the protocol itself
 (that is covered by test_protocol.py / test_web.py).
 """
 
+import asyncio
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -82,6 +83,20 @@ class PublicApiTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(KeyError, "business"):   # 清理失败不掩盖业务异常
             async with card:
                 raise KeyError("business")
+
+    async def test_aexit_propagates_cleanup_error_on_normal_exit(self):
+        card = make_client()
+        card._ble.disconnect = AsyncMock(side_effect=ConnectionError("drop"))
+        with self.assertRaises(ConnectionError):   # 正常退出时清理失败应抛出
+            async with card:
+                pass
+        self.assertFalse(card.closed)              # 可重试清理
+
+    async def test_close_concurrent_calls_disconnect_once(self):
+        card = make_client()
+        await asyncio.gather(card.close(), card.close())
+        card._ble.disconnect.assert_awaited_once()   # 并发 close 只断开一次
+        self.assertTrue(card.closed)
 
     async def test_closed_reflects_transport_invalidation(self):
         card = make_client()

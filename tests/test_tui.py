@@ -384,6 +384,24 @@ class TUITests(unittest.IsolatedAsyncioTestCase):
                 await pilot.pause()
                 download.assert_not_awaited()
 
+    async def test_download_route_escape_aborts(self):
+        app = build_app()(language="zh")
+        app.client = SimpleNamespace(disconnect=AsyncMock())
+        app.sim = SimpleNamespace(get_profiles=AsyncMock(return_value=[]))
+        app.euicc = SimpleNamespace(t=SimpleNamespace(closed=False))
+        async with app.run_test(size=(110, 40)) as pilot:
+            with patch("beesim_tui.download_profile", new=AsyncMock()) as download:
+                app.action_download()
+                await pilot.pause()
+                app.screen.query_one(Input).value = "LPA:1$rsp.example.com$test"
+                await pilot.click("#ok")
+                await pilot.pause()
+                await pilot.click("#ok")   # 确认码留空
+                await pilot.pause()
+                await pilot.press("escape")   # Esc 关闭路由框 = 取消
+                await pilot.pause()
+                download.assert_not_awaited()
+
     async def test_firmware_invalid_progress_stops_before_write(self):
         app = build_app()(language="zh")
         app.client = SimpleNamespace(disconnect=AsyncMock())
