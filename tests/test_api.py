@@ -94,8 +94,25 @@ class PublicApiTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_close_concurrent_calls_disconnect_once(self):
         card = make_client()
+
+        async def slow_disconnect():
+            await asyncio.sleep(0)   # 让出事件循环，使并发任务真正交叠（否则测试无守卫力）
+        card._ble.disconnect = AsyncMock(side_effect=slow_disconnect)
         await asyncio.gather(card.close(), card.close())
         card._ble.disconnect.assert_awaited_once()   # 并发 close 只断开一次
+        self.assertTrue(card.closed)
+
+    async def test_close_cancellation_allows_retry(self):
+        card = make_client()
+
+        async def hang():
+            await asyncio.Event().wait()   # 永久挂起，模拟 disconnect 卡住
+        card._ble.disconnect = AsyncMock(side_effect=hang)
+        with self.assertRaises(asyncio.TimeoutError):
+            await asyncio.wait_for(card.close(), 0.05)
+        self.assertFalse(card.closed)      # 取消后回退，可重试
+        card._ble.disconnect = AsyncMock()
+        await card.close()
         self.assertTrue(card.closed)
 
     async def test_closed_reflects_transport_invalidation(self):

@@ -398,6 +398,7 @@ class TUITests(unittest.IsolatedAsyncioTestCase):
                 await pilot.pause()
                 await pilot.click("#ok")   # 确认码留空
                 await pilot.pause()
+                self.assertIsNotNone(app.screen.query_one("#route-direct", Button))
                 await pilot.press("escape")   # Esc 关闭路由框 = 取消
                 await pilot.pause()
                 download.assert_not_awaited()
