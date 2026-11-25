@@ -115,6 +115,54 @@ class PublicApiTests(unittest.IsolatedAsyncioTestCase):
         await card.close()
         self.assertTrue(card.closed)
 
+    async def test_close_concurrent_failure_reaches_all_callers(self):
+        card = make_client()
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def gated_disconnect():
+            started.set()
+            await release.wait()
+            raise ConnectionError("drop")
+        card._ble.disconnect = AsyncMock(side_effect=gated_disconnect)
+        first = asyncio.create_task(card.close())
+        await started.wait()                        # 断开已在进行
+        second = asyncio.create_task(card.close())  # 后来者必须等待并共享终态
+        await asyncio.sleep(0)
+        release.set()
+        results = await asyncio.gather(first, second, return_exceptions=True)
+        self.assertEqual([type(r) for r in results], [ConnectionError, ConnectionError])
+        card._ble.disconnect.assert_awaited_once()  # 仍然只断开一次
+        self.assertFalse(card.closed)               # 两者都可重试
+
+    async def test_close_cancelling_one_waiter_keeps_disconnect_alive(self):
+        card = make_client()
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def gated_disconnect():
+            started.set()
+            await release.wait()
+        card._ble.disconnect = AsyncMock(side_effect=gated_disconnect)
+        first = asyncio.create_task(card.close())
+        await started.wait()
+        second = asyncio.create_task(card.close())
+        await asyncio.sleep(0)
+        second.cancel()                             # 只取消等待方，不应中止断开
+        with self.assertRaises(asyncio.CancelledError):
+            await second
+        self.assertFalse(card._close_done.is_set())
+        release.set()
+        await first
+        card._ble.disconnect.assert_awaited_once()
+        self.assertTrue(card.closed)
+
+    async def test_aexit_lets_cancellation_win_over_business_error(self):
+        card = make_client()
+        card._ble.disconnect = AsyncMock(side_effect=asyncio.CancelledError())
+        with self.assertRaises(asyncio.CancelledError):   # 取消按惯例穿透，不被抑制
+            async with card:
+                raise KeyError("business")
+        self.assertFalse(card.closed)              # 回退，可重试
+
     async def test_closed_reflects_transport_invalidation(self):
         card = make_client()
         self.assertFalse(card.closed)

@@ -54,6 +54,7 @@ APDU 超时后传输层会标记会话失效，必须重新连接（见 beesim_t
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -143,6 +144,9 @@ class BeeSIMClient:
         self._euicc = euicc
         self._gateway = gateway
         self._closed = False
+        # 仅在一次断开进行期间非 None：并发调用方等待它并共享同一次断开的终态。
+        self._close_done: Optional[asyncio.Event] = None
+        self._close_error: Optional[BaseException] = None   # 上一次断开的失败/取消原因
 
     @classmethod
     async def connect(cls, address: Optional[str] = None, **kwargs: Any) -> "BeeSIMClient":
@@ -156,7 +160,12 @@ class BeeSIMClient:
 
     @property
     def closed(self) -> bool:
-        """连接是否已关闭：显式 close()，或底层 BLE 超时/断连使会话失效。"""
+        """连接是否已关闭：显式 close()，或底层 BLE 超时/断连使会话失效。
+
+        ⚠ 不是终态：close() 先置位再断开，断开失败/取消会回退为 False 以允许重试，
+        因此在一次失败的清理前后会 True → False 回跳。需要确认已释放请以
+        ``await close()`` 正常返回为准，不要轮询本属性。
+        """
         if self._closed:
             return True
         transport = getattr(self._euicc, "t", None)
@@ -175,20 +184,34 @@ class BeeSIMClient:
     async def close(self) -> None:
         """断开 BLE 连接。重复/并发调用安全（只断开一次）；断开后不可再复用本对象。
 
-        先置 ``_closed`` 再断开，避免并发调用重复清理；断开失败（含取消）会抛出
-        异常并回退 ``_closed=False``，调用方可重试（避免物理连接残留却报告已关闭）。
-        并发调用不等待进行中的断开，失败由发起方感知。
+        先置 ``_closed`` 再断开，避免并发调用重复清理。断开进行期间到达的并发
+        调用方会**等待同一次断开并共享其终态**：成功则一起返回，失败或被取消则
+        收到同一个异常——不会出现「后来者已按成功返回，发起方却失败」的情况。
+        断开失败（含取消）会抛出异常并回退 ``_closed=False``，任何调用方可重试
+        （避免物理连接残留却报告已关闭）。某个等待方自身被取消只影响它自己，
+        不会中止正在进行的断开。
         ``async with`` 仅在代码块**有业务异常**时抑制清理失败（不掩盖原异常）；
         正常退出时的清理失败会向调用方抛出。
         """
+        if self._close_done is not None:          # 已有一次断开在进行：共享其终态
+            await self._close_done.wait()         # Event.wait() 被取消只结束本次等待
+            if self._close_error is not None:
+                raise self._close_error
+            return
         if self._closed:
             return
         self._closed = True
+        self._close_error = None
+        self._close_done = asyncio.Event()
         try:
             await self._ble.disconnect()
-        except BaseException:
+        except BaseException as exc:
             self._closed = False   # 失败/取消都回退，允许重试
+            self._close_error = exc
             raise
+        finally:
+            self._close_done.set()   # 唤醒并发调用方（它们据 _close_error 得知终态）
+            self._close_done = None
 
     async def __aenter__(self) -> "BeeSIMClient":
         self._ensure_open()
@@ -201,6 +224,8 @@ class BeeSIMClient:
             if exc_type is None:   # 正常退出：清理失败应让调用方感知
                 raise
             # 有业务异常：抑制清理失败，避免掩盖代码块内的原始异常
+        # 刻意只捕 Exception：清理期间若发生取消（CancelledError / KeyboardInterrupt），
+        # 按 asyncio 惯例取消必须继续向外传播，即使它取代了代码块内的业务异常。
 
     # --- 只读查询 -----------------------------------------------------------
     async def eid(self) -> str:
